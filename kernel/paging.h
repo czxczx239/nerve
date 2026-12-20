@@ -1,0 +1,26 @@
+#ifndef NERVE_PAGING_H
+#define NERVE_PAGING_H
+
+#include <types.h>
+
+/* 分页：identity map 低 2MB（内核与栈），2MB..4MB 作为按需映射区。
+ * 低半内核，虚拟地址 = 物理地址，所以页目录/页表可直接用其静态地址作 CR3。 */
+
+/* 初始化页目录/页表，加载 CR3，置 CR0.PG */
+void paging_init(void);
+
+/* 处理一次缺页：给 vaddr 分配物理页并建立映射。
+ * err_code 来自 #PF 的 error code，随 EVT_PAGEFAULT 的 arg1 一起投递，
+ * 让事件订阅者能分辨"缺页/权限/用户态"等来源。
+ * 返回 1=成功（调用方 iret 后 fault 指令重执行即成功），0=非预期缺页。
+ * 由 #PF 中断处理器同步调用——这是 x86 fault 语义的硬性要求。 */
+int paging_handle_fault(uint32_t vaddr, uint32_t err_code);
+
+/* 把指定虚拟地址所在的 4KB 页标记为 User 权限（供 Ring3 用户代码/栈使用）。
+ * 低半 identity map 下虚拟=物理，直接改页表项的 USER 位。 */
+void paging_mark_user_page(uint32_t vaddr);
+
+/* 统计：已按需映射的次数 */
+uint32_t paging_demand_faults(void);
+
+#endif
