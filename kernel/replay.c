@@ -153,9 +153,9 @@ void replay_apply(const event_t *e)
         break;
     }
 
-    /* 3) 定期自动对账（不匹配才出声，避免刷屏） */
+    /* 3) 定期自动对账（静默：只有不一致才出声，避免刷屏） */
     if (REPLAY_CHECK_INTERVAL && (events_seen % REPLAY_CHECK_INTERVAL) == 0) {
-        if (!replay_check()) {
+        if (!replay_check(0)) {
             printk("[replay] *** MISMATCH at event #%d ***\n", events_seen);
         }
     }
@@ -228,7 +228,7 @@ uint32_t shadow_pages_used(void) { return sh_pages_used; }
 uint32_t shadow_fault_count(void) { return sh_faults; }
 
 /* ---- 对账 ---- */
-int replay_check(void)
+int replay_check(int verbose)
 {
     uint32_t sd, rd, slive, rlive, spages, rpages, sfault, rfault;
     uint32_t seen, posted, dropped, pending;
@@ -262,10 +262,14 @@ int replay_check(void)
     checks++;
     if (!ok) mismatches++;
 
-    printk("[replay] %s  cap:%08x/%08x live:%d/%d pages:%d/%d faults:%d/%d events:%d+%d+%d=%d\n",
-           ok ? "MATCH   " : "MISMATCH",
-           sd, rd, slive, rlive, spages, rpages, sfault, rfault,
-           seen, dropped, pending, posted);
+    /* 只有手动对账（verbose）或发现不一致时才出声——自动对账若每 320ms
+     * 打印一行，会把 VGA 上的正常输出整个刷掉。 */
+    if (verbose || !ok) {
+        printk("[replay] %s  cap:%08x/%08x live:%d/%d pages:%d/%d faults:%d/%d events:%d+%d+%d=%d\n",
+               ok ? "MATCH   " : "MISMATCH",
+               sd, rd, slive, rlive, spages, rpages, sfault, rfault,
+               seen, dropped, pending, posted);
+    }
 
     if (!ok) {
         printk("[replay]   diff: cap %s, live %s, pages %s, faults %s, stream %s\n",

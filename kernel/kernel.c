@@ -224,7 +224,7 @@ static void demo_cap_dump(void)
 static void demo_replay_check(void)
 {
     printk("[replay] === manual reconciliation ===\n");
-    replay_check();
+    replay_check(1);
     printk("[replay] checks=%d mismatches=%d\n",
            replay_checks(), replay_mismatches());
     replay_log_tail(8);

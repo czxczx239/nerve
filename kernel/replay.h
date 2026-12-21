@@ -65,8 +65,10 @@ uint32_t shadow_live_count(void);     /* 影子有效能力数 */
 uint32_t shadow_pages_used(void);     /* 影子预测的已用物理页数 */
 uint32_t shadow_fault_count(void);    /* 影子统计的缺页次数 */
 
-/* 对账：影子 vs 真实。返回 1=一致，0=发现不一致（并打印差异） */
-int replay_check(void);
+/* 对账：影子 vs 真实。返回 1=一致，0=发现不一致。
+ * verbose=1 打印完整结果（手动对账用）；verbose=0 时只有不一致才出声
+ * ——自动对账必须静默，否则每 320ms 一行会把 VGA 启动画面整个刷掉。 */
+int replay_check(int verbose);
 uint32_t replay_checks(void);         /* 累计对账次数 */
 uint32_t replay_mismatches(void);     /* 累计不一致次数 */
 
