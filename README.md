@@ -1,5 +1,7 @@
 # nerve
 
+**在线演示**：<https://czxczx239.github.io/nerve/>
+
 **An event-driven kernel. Not a Unix clone.**
 
 nerve 是一个从零写的 32 位 x86 内核，但它刻意**不走 Unix 的路**。它不追求兼容 Linux/BSD，不复刻 `fork`/信号/文件路径，而是围绕一个不同的核心抽象构建：**一切都是事件**。
