@@ -19,7 +19,7 @@ Unix 的中心是"进程 + 文件"：程序被 `fork` 出来，靠信号互相�
 
 这样设计的好处：没有信号打断带来的竞态，没有 ISR 里做复杂逻辑的负担，事件按顺序处理，行为可预测。
 
-## 当前功能（v0.5.0）
+## 当前功能（v0.6.0）
 
 - Multiboot v1 引导，GRUB / QEMU `-kernel` 直接加载
 - 32 位保护模式，平坦 GDT，IDT 256 项，8259 PIC 重映射
@@ -57,6 +57,14 @@ Unix 的中心是"进程 + 文件"：程序被 `fork` 出来，靠信号互相�
   - **权限操作也事件化**：mint/derive/revoke/invoke 每次都 post `EVT_CAP`，可被 trace 追溯、被 `EVT_ALL` 审计
   - 用户态演示完整生命周期：路径打开 → INC 两次 → 派生只读能力（INC 被拒）→ 伪造句柄（被拒）→ 撤销（复用被拒）→ 绕过路径直接按对象 ID 访问（成功）
   - 新增调用：`CAP_MINT / CAP_DERIVE / CAP_REVOKE / CAP_INVOKE / PATH_OPEN`
+- **可重放内核 / 影子状态对账**（v0.6.0 新增 —— 路线转向"事件溯源"）：
+  - **命题**：系统状态应当可以由事件流完全重建，即 `state = fold(events)`
+  - **事件日志**（`kernel/replay.{c,h}`）：512 条静态环形日志，完整记录每个事件的 type/param/arg1/arg2/arg3，按 `r` 键可回看最近事件与最近的能力事件
+  - **影子状态**：一份**纯数据**的子系统状态副本，只由事件流 fold 得出（不参与任何真实操作），与真实状态按**同一口径**算 FNV-1a 指纹
+  - **五个对账维度**：能力表指纹（逐槽 live/tag/oid/rights）、有效能力数、已用物理页数、缺页次数、事件流完整性
+  - **持续自检**：每 32 个事件自动对账一次，不一致立刻报警；`r` 键手动对账并打印日志
+  - **实测**：26 次对账全部 MATCH，能力表指纹 `0x511caca4` 两侧完全一致；触发缺页后（pages/faults 变化）依然 MATCH
+  - 顺带修正了事件系统的一个**语义问题**：`EVT_ALL` 通配订阅者现在**先于**类型专属订阅者执行（全局观察者必须看到事件的原始时刻）
 
 ## 事件流
 
@@ -114,6 +122,9 @@ python tools/verify_filter.py
 
 # 命名改造验证（11 项：对象ID/能力句柄/派生收缩/伪造拒绝/撤销失效/路径兼容皮）
 python tools/verify_capability.py
+
+# 可重放内核验证（13 项：事件日志/影子状态对账/五个维度/缺页后仍一致）
+python tools/verify_replay.py
 ```
 
 ## 路线（刻意的顺序）
@@ -125,6 +136,8 @@ python tools/verify_capability.py
 3. **Ring3 + 事件化系统调用**（已完成）—— 用户请求与用户事件都汇入事件总线
 4. **事件过滤/订阅增强 + 更丰富载荷**（已完成）—— 多订阅者/优先级/过滤/EVT_ALL，事件带三参数
 5. **命名改造：对象 ID + 能力句柄 + 路径兼容层**（已完成）—— 换掉 Unix 最深的根：路径只是外壳
+6. **可重放内核：事件日志 + 影子状态对账**（已完成，v0.6.0）—— 证明 `state = fold(events)`：影子状态纯由事件流 fold，与真实状态逐维度比指纹
+7. **全量重放**（下一步）—— 清空状态 → 重放日志 → 重建系统，与本实例逐项比对
 
 **明确不做**：`fork` 父子关系、actor 模型（会推翻 Shell 的作业控制语义）、capability 权限（牵一发动全身）——这些要么不兼容，要么等底座稳了再动。
 
@@ -150,6 +163,14 @@ v0.5.0 命名改造的依据（2026-12-20 检索）：
 - **Capsicum**（USENIX Security 2010）：rights mask 限制可调用操作，派生能力时 rights 必须是原句柄的子集——对应 `cap_derive()` 的 `rights & ~parent.rights` 检查
 - **Plan 9 Programmer's Manual Vol.1 / intro(1)**：name space 是"名字 → 对象"的映射，每个进程组可独立定制；fid 是 session 侧句柄而非全局 ID——nerve 的路径层同理只是外壳，解析后立刻退化成对象 ID
 - **Windows NT handle uniqueness value**：句柄复用时 uniqueness 递增，防止旧句柄被误认成新对象——对应 nerve 能力表的 `tag` 机制
+
+v0.6.0 可重放内核的依据（2026-12-21 检索）：
+
+- **rr**（Mozilla 确定性调试器）文档 *"How rr works"*：*"Most of an application's execution is deterministic. rr records the nondeterministic parts."*——只记录**输入**，不记录执行。nerve 的对应物是：外部时钟（tick）、键盘、系统调用**已经**都是事件，不是藏在状态里的隐式依赖，所以事件流天然就是"输入日志"
+- **MIT 6.033 状态机复现**的三条确定性要求：相同的初始状态、相同顺序的输入、操作本身确定——nerve 用 `replay_init()` 取内存基线快照来满足第一条
+- **Wikipedia《State machine replication》**"Auditing and Failure Detection"：副本间的状态比对通常就是**比对状态校验和**——nerve 的影子状态 vs 真实状态用同一口径的 FNV-1a 指纹
+- **Wikipedia 同文"Checkpoint"**：*"store a duplicate State (called a Checkpoint), then discard any log entries which contributed to the checkpoint"*——这是下一版全量重放要走的路
+- **event sourcing**（Eventuate / fallowlone 综述）：`state = events.reduce(apply, initial)`，日志是唯一真相源而非旁支；三大能力是审计、时间旅行、重放
 
 ## License
 

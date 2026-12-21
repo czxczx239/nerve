@@ -1,5 +1,6 @@
 #include <capability.h>
 #include <object.h>
+#include <hash.h>
 
 /* 能力表项：静态 8 项。tag 每次分配递增，撤销后旧 handle 因 tag 不匹配而失效。 */
 typedef struct {
@@ -106,3 +107,17 @@ uint32_t cap_rights(uint32_t handle)
 
 uint32_t cap_live_count(void)   { return live; }
 uint32_t cap_denied_count(void) { return denied; }
+
+/* 状态指纹：与 replay.c 的 shadow_digest() 同口径。
+ * 槽 0 也参与（恒为空槽），保证"槽位顺序"本身影响指纹。 */
+uint32_t cap_state_digest(void)
+{
+    uint32_t h = fnv1a_init();
+    for (uint32_t i = 0; i < CAP_SLOTS; i++) {
+        h = fnv1a_step(h, caps[i].tag ? 1u : 0u);   /* live */
+        h = fnv1a_step(h, caps[i].tag);
+        h = fnv1a_step(h, caps[i].object_id);
+        h = fnv1a_step(h, caps[i].rights);
+    }
+    return h;
+}

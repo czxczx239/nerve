@@ -35,12 +35,15 @@ typedef enum {
 /* 通配符订阅：接收所有事件（用于审计/监控 handler） */
 #define EVT_ALL 0xFFFFFFFFu
 
-/* 事件载体：类型 + 3 个 32 位载荷（仍足够小，队列静态预分配） */
+/* 事件载体：类型 + 4 个 32 位载荷（仍足够小，队列静态预分配）
+ * v0.6.0 新增 arg3：能力事件需要同时带「对象ID + 结果句柄 + 权限位」，
+ * 否则影子状态无法从事件流重建能力表。 */
 typedef struct {
     uint32_t type;
     uint32_t param;
     uint32_t arg1;
     uint32_t arg2;
+    uint32_t arg3;
 } event_t;
 
 /* handler / filter 都收到完整事件，便于按字段决策 */
@@ -55,6 +58,9 @@ int event_post(uint32_t type, uint32_t param);
 /* 完整投递：带两个附加载荷，ISR-safe，不阻塞、不分配。
  * 返回 1=成功入队，0=队列满（丢弃，记 dropped）。 */
 int event_post_ex(uint32_t type, uint32_t param, uint32_t arg1, uint32_t arg2);
+/* 四载荷投递（v0.6.0）：再多带一个 arg3。event_post_ex 等价于 arg3=0。 */
+int event_post_ex4(uint32_t type, uint32_t param, uint32_t arg1,
+                   uint32_t arg2, uint32_t arg3);
 
 /* ---- 订阅 ---- */
 /* 便捷订阅（兼容旧调用）：priority=0, 无过滤。 */
@@ -75,6 +81,12 @@ uint32_t event_posted_count(void);
 uint32_t event_dropped_count(void);
 uint32_t event_delivered_count(void);  /* handler 实际被调用次数 */
 uint32_t event_filtered_count(void);   /* 被 filter 拒绝的投递次数 */
+/* 队列中已入队但尚未分发的事件数（v0.6.0）。
+ * 事件流完整性不变量：posted == delivered_to_loop + dropped + pending */
+uint32_t event_pending_count(void);
+/* 一次性原子读取三个计数（v0.6.0）：必须在同一个关中断区间里取，
+ * 否则读取之间挤进新事件会导致不自洽（这正是对账系统抓出来的坑）。 */
+void event_stream_stats(uint32_t *posted, uint32_t *dropped, uint32_t *pending);
 
 /* 事件历史 trace：环形缓冲记录最近 N 个事件，满则覆盖最旧 */
 #define EVENT_TRACE_SIZE 16

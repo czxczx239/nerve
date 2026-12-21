@@ -112,40 +112,44 @@ void syscall_dispatch(registers_t *regs)
         break;
     }
 
-    /* ---- v0.5.0：能力系统调用 ---- */
+    /* ---- v0.5.0：能力系统调用 ----
+     * v0.6.0：能力事件额外携带 arg3（权限位 / 子操作），
+     * PATH_OPEN 事件里的 arg1 改为【解析出的对象ID】而非路径指针——
+     * 影子状态要靠它重建"能力指向哪个对象"。 */
     case NCALL_CAP_MINT: {
         uint32_t h = cap_mint(regs->ebx, regs->ecx);
-        event_post_ex(EVT_CAP, NCALL_CAP_MINT, regs->ebx, h);
+        event_post_ex4(EVT_CAP, NCALL_CAP_MINT, regs->ebx, h, regs->ecx);
         regs->eax = h;
         break;
     }
     case NCALL_CAP_DERIVE: {
         uint32_t h = cap_derive(regs->ebx, regs->ecx);
-        event_post_ex(EVT_CAP, NCALL_CAP_DERIVE, regs->ebx, h);
+        event_post_ex4(EVT_CAP, NCALL_CAP_DERIVE, regs->ebx, h, regs->ecx);
         regs->eax = h;
         break;
     }
     case NCALL_CAP_REVOKE: {
         uint32_t r = cap_revoke(regs->ebx);
-        event_post_ex(EVT_CAP, NCALL_CAP_REVOKE, regs->ebx, r);
+        event_post_ex4(EVT_CAP, NCALL_CAP_REVOKE, regs->ebx, r, 0);
         regs->eax = r;
         break;
     }
     case NCALL_CAP_INVOKE: {
         uint32_t r = do_cap_invoke(regs->ebx, regs->ecx, regs->edx);
-        event_post_ex(EVT_CAP, NCALL_CAP_INVOKE, regs->ebx, r);
+        event_post_ex4(EVT_CAP, NCALL_CAP_INVOKE, regs->ebx, r, regs->ecx);
         regs->eax = r;
         break;
     }
     case NCALL_PATH_OPEN: {
         /* 兼容皮：路径 -> 对象ID -> 能力句柄。核心仍是句柄，不是路径。 */
         uint32_t h = 0;
+        uint32_t id = 0;
         const char *path = (const char *)(uintptr_t)regs->ebx;
         if (regs->ebx >= USER_STACK_TOP - 0x1000u && regs->ebx < USER_STACK_TOP) {
-            uint32_t id = object_path_resolve(path);
+            id = object_path_resolve(path);
             if (id) h = cap_mint(id, regs->ecx);
         }
-        event_post_ex(EVT_CAP, NCALL_PATH_OPEN, regs->ebx, h);
+        event_post_ex4(EVT_CAP, NCALL_PATH_OPEN, id, h, regs->ecx);
         regs->eax = h;
         break;
     }

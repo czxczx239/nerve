@@ -70,7 +70,8 @@ void event_init(void)
     }
 }
 
-int event_post_ex(uint32_t type, uint32_t param, uint32_t arg1, uint32_t arg2)
+int event_post_ex4(uint32_t type, uint32_t param, uint32_t arg1,
+                   uint32_t arg2, uint32_t arg3)
 {
     int ok = 0;
     uint32_t flags = irq_disable();       /* 临界区：保护 head 更新 */
@@ -81,6 +82,7 @@ int event_post_ex(uint32_t type, uint32_t param, uint32_t arg1, uint32_t arg2)
         event_queue[q_head].param = param;
         event_queue[q_head].arg1  = arg1;
         event_queue[q_head].arg2  = arg2;
+        event_queue[q_head].arg3  = arg3;
         q_head = next;
         posted++;
 
@@ -100,9 +102,14 @@ int event_post_ex(uint32_t type, uint32_t param, uint32_t arg1, uint32_t arg2)
     return ok;
 }
 
+int event_post_ex(uint32_t type, uint32_t param, uint32_t arg1, uint32_t arg2)
+{
+    return event_post_ex4(type, param, arg1, arg2, 0);
+}
+
 int event_post(uint32_t type, uint32_t param)
 {
-    return event_post_ex(type, param, 0, 0);
+    return event_post_ex4(type, param, 0, 0, 0);
 }
 
 /* 按优先级降序插入；相同优先级保持订阅先后 → 稳定排序（参考 lancet/eventbus） */
@@ -143,9 +150,28 @@ void event_subscribe(uint32_t type, event_handler_t handler)
     event_subscribe_ex(type, 0, 0, handler);
 }
 
-/* ---- 分发：一个事件的所有订阅者（含通配）按优先级跑完，再取下一个 ---- */
+/* ---- 分发：一个事件的所有订阅者（含通配）按优先级跑完，再取下一个 ----
+ *
+ * v0.6.0 修正：EVT_ALL 通配订阅者【先于】类型专属订阅者执行。
+ * 原因：通配订阅者的语义是"全局观察者/审计者"，它应该看到事件的
+ * 【原始时刻】。若排在类型专属订阅者之后，它看到的会是滞后一条的
+ * 事件流——实测导致在类型专属 handler 里做对账时，
+ * "已分发数"少算当前事件，事件流不变量假失配。
+ */
 static void dispatch_event(const event_t *e)
 {
+    /* 1) 通配订阅者（EVT_ALL）优先：全局视角先落地 */
+    for (uint32_t i = 0; i < any_count; i++) {
+        event_sub_t *s = &any_subs[i];
+        if (s->filter && !s->filter(e)) {
+            filtered++;
+            continue;
+        }
+        s->handler(e);
+        delivered++;
+    }
+
+    /* 2) 类型专属订阅者（按优先级降序） */
     if (e->type < EVT_COUNT) {
         for (uint32_t i = 0; i < sub_count[e->type]; i++) {
             event_sub_t *s = &subs[e->type][i];
@@ -156,15 +182,6 @@ static void dispatch_event(const event_t *e)
             s->handler(e);
             delivered++;
         }
-    }
-    for (uint32_t i = 0; i < any_count; i++) {
-        event_sub_t *s = &any_subs[i];
-        if (s->filter && !s->filter(e)) {
-            filtered++;
-            continue;
-        }
-        s->handler(e);
-        delivered++;
     }
 }
 
@@ -186,6 +203,7 @@ void event_run(void)
         e.param = event_queue[q_tail].param;
         e.arg1  = event_queue[q_tail].arg1;
         e.arg2  = event_queue[q_tail].arg2;
+        e.arg3  = event_queue[q_tail].arg3;
         q_tail = (q_tail + 1u) % EVENT_QUEUE_SIZE;
         irq_restore(flags);
 
@@ -199,6 +217,24 @@ uint32_t event_dropped_count(void)  { return dropped; }
 uint32_t event_delivered_count(void){ return delivered; }
 uint32_t event_filtered_count(void) { return filtered; }
 uint32_t event_trace_total(void)    { return trace_total; }
+
+uint32_t event_pending_count(void)
+{
+    uint32_t flags = irq_disable();
+    uint32_t n = (q_head + EVENT_QUEUE_SIZE - q_tail) % EVENT_QUEUE_SIZE;
+    irq_restore(flags);
+    return n;
+}
+
+void event_stream_stats(uint32_t *out_posted, uint32_t *out_dropped,
+                        uint32_t *out_pending)
+{
+    uint32_t flags = irq_disable();
+    if (out_posted)  *out_posted  = posted;
+    if (out_dropped) *out_dropped = dropped;
+    if (out_pending) *out_pending = (q_head + EVENT_QUEUE_SIZE - q_tail) % EVENT_QUEUE_SIZE;
+    irq_restore(flags);
+}
 
 uint32_t event_trace_snapshot(event_trace_t *out, uint32_t cap)
 {

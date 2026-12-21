@@ -110,9 +110,10 @@ nerve 的 `syscall_dispatch` 做两件事：
 
 查证过的 eventbus 库（Townbell Bus / darkit/eventbus 等）支持动态订阅、异步派发、中间件、超时控制。nerve **只取语义（优先级/过滤/通配），不取实现机制**：动态分配会破坏零分配不变量，异步派发会破坏 run-to-completion，这些正是 nerve 区别于通用事件总线的设计取舍。
 
-## 命名改造：对象 ID + 能力句柄（v0.5.0）
-
 路线第 5 项，也是整个路线里最"换骨"的一步——换掉 Unix 最深的根：**路径寻址**。
+
+
+## 命名改造：对象 ID + 能力句柄（v0.5.0）
 
 ### 三层分工
 
@@ -143,6 +144,68 @@ nerve 的 `syscall_dispatch` 做两件事：
 
 只做了能力句柄这一层。没有：按 UID 隔离的 CSpace（当前全局一张能力表）、能力跨进程传递、能力委派层级、对象销毁时的能力级联撤销。
 
+## 可重放内核：事件日志 + 影子状态对账（v0.6.0）
+
+### 命题
+
+Unix 的状态是"散落在各个子系统的变量"；nerve 想主张的是另一件事：
+
+> **系统状态应当可以由事件流完全重建，即 `state = fold(events)`。**
+
+这不是修辞，是可以证伪的断言。v0.6.0 用**影子状态对账**来逼近它：
+
+- **事件日志**（`kernel/replay.c`，512 条静态环形）：完整记录每个事件的 type/param/arg1/arg2/arg3
+- **影子状态**：一份**纯数据**的子系统状态副本，只由事件流 fold 得出，不参与任何真实操作
+- **对账**：影子与真实按**同一口径**算 FNV-1a 指纹，逐维度比对
+
+五个对账维度：
+
+| 维度 | 影子侧（由事件 fold） | 真实侧（内核实际状态） |
+|---|---|---|
+| 能力表指纹 | 逐槽 (live, tag, object_id, rights) | `cap_state_digest()` 同口径 |
+| 有效能力数 | 成功分配 − 撤销 | `cap_live_count()` |
+| 已用物理页数 | 基线 + 缺页次数 | `pmm_total_pages() - pmm_free_pages()` |
+| 缺页次数 | `EVT_PAGEFAULT` 计数 | `paging_demand_faults()` |
+| 事件流完整性 | seen + dropped + pending == posted | 队列自身计数 |
+
+实测：QEMU 里 26 次对账全部 MATCH，能力表指纹 `0x511caca4` 两侧完全一致；触发一次缺页（pages/faults 变化）后依然 MATCH。
+
+### 为什么这条路线值得做
+
+查证（2026-12-21）给出的三个依据：
+
+- **rr**（Mozilla 确定性调试器）：*"Most of an application's execution is deterministic. rr records the nondeterministic parts."*——只记输入不记执行。nerve 的外部输入（tick、按键、系统调用）**本来就已是事件**，所以事件流天然就是输入日志，这是 nerve 相对 Unix 的结构性优势
+- **MIT 6.033 状态机复现**的三条确定性要求：相同初始状态、相同顺序的输入、操作确定——`replay_init()` 取内存基线快照满足第一条
+- **Wikipedia《State machine replication》**：审计靠**比对状态校验和**；其 "Checkpoint" 段落描述了下一版的路——存一份状态副本，然后丢弃之前的日志条目
+
+### 对账系统抓出来的三个 bug（这一版最值钱的产出）
+
+这套机制不是摆设，它第一天上岗就抓出了三个真实问题，**其中两个是我自己写对账口径时犯的错**：
+
+1. **影子槽位错位**：真实表 `caps[0]` 是保留空槽、能力在 `caps[1..7]`，而影子侧把句柄里的 slot 减 1 再索引 → 指纹永远对不上。修正为同口径索引（不减 1）。这是**能力表重建的第一道门槛**：影子必须能推出"哪个槽位、什么 tag、指向哪个对象、什么权限"。
+
+2. **事件流不变量漏了"在途"**：我最初写的是 `seen + dropped == posted`，但 `posted` 计的是**已入队**事件，而对账时队列里常常还排着一个事件等待分发 → 每次手动对账都假失配。正确不变量是 `seen + dropped + pending == posted`。
+
+3. **三个计数必须原子读**：`posted`/`dropped`/`pending` 若分两次关中断区间读取，读取之间挤进新事件就会假失配。修法是加 `event_stream_stats()` 一次性取。
+
+而这三个 bug 逼出了**第四个、也是最有价值的一个修正**——事件系统本身的语义问题：
+
+> **修正前**：`dispatch_event` 先跑类型专属订阅者，再跑 `EVT_ALL` 通配订阅者。
+> **问题**：通配订阅者的语义是"全局观察者/审计者"，它必须看到事件的**原始时刻**；排在后面意味着它看到的是**滞后一条**的事件流。实测表现就是：在类型专属 handler（`on_keydown`）里做对账时，通配订阅者还没看到当前事件。
+> **修正**：`EVT_ALL` 通配订阅者**先于**类型专属订阅者执行。
+
+也就是说，这套对账机制不只验证了内核状态，还反过来纠正了事件系统的分发语义。
+
+### 这一层还没做的
+
+- **全量重放**（下一步）：清空状态 → 重放日志 → 重建系统 → 与本实例逐项比对。现在只做到"持续验证 fold 关系成立"
+- **日志持久化**：日志只在内存里，重放需要能把它存到盘上（nerve 还没有文件系统）
+- **非确定性源治理**：rr 会把时钟、随机数、`rdtsc` 等非确定性输入捕获并重放；nerve 目前这些都还只是"事件"，但一旦引入真正的外部输入（磁盘、网络），就需要 rr 那样的捕获机制
+- **对账维度不全**：`cap_denied_count()` 这类"混合量"（失败原因不唯一可由事件推出）刻意未纳入指纹，代码里注明了原因
+
+
+
+
 ## 当前边界
 
 nerve 现在是一个**能跑通事件范式 + 内存地基 + 单用户态任务的内核骨架**，不是完整操作系统。还没有：
@@ -151,8 +214,11 @@ nerve 现在是一个**能跑通事件范式 + 内存地基 + 单用户态任务
 - 多任务 / 调度 —— 只有一个用户态任务，exit 后回事件循环；没有 fork，也没有进程调度器（刻意用事件循环替代）
 - 完整 capability 系统 —— v0.5.0 做了能力句柄（不可伪造/权限收缩/可撤销），但没有按 UID 隔离的 CSpace、能力跨进程传递、委派层级
 - 网络 / 图形 —— 不在当前范围
+- 全量重放 —— v0.6.0 只做到"持续验证 fold 关系成立"（影子状态对账），还没做到"清空状态 -> 重放日志 -> 重建系统"
 
-v0.4.0 已补上订阅增强，但仍是骨架：每类型订阅上限 4、事件载荷 3 个 32 位字、通配符审计只计数不落盘。这些都刻意保持固定容量，不引入堆。
+v0.4.0 已补上订阅增强，但仍是骨架：每类型订阅上限 4、通配符审计只计数不落盘。这些都刻意保持固定容量，不引入堆。
+
+v0.6.0 补上了事件日志与影子状态对账，但**还不是"可重放"**：目前验证的是"状态确实等于事件流的 fold"，尚未实现"清空状态后用日志把系统重建出来"。后者才是 rr 意义上的重放，需要日志可持久化 + 状态可重置，这两项是下一版的事。
 
 ## 文件结构
 
@@ -160,20 +226,22 @@ v0.4.0 已补上订阅增强，但仍是骨架：每类型订阅上限 4、事�
 boot/boot.S        Multiboot v1 入口
 arch/              GDT / IDT / PIC / PIT / ISR / TSS / user.S（用户态切换桥）
 drivers/           VGA / 串口 / 键盘（键盘 ISR 只 post 事件）
-kernel/event.*     ★ 事件队列核心（v0.4.0：多订阅者/优先级/过滤/EVT_ALL，载荷 param/arg1/arg2）
+kernel/event.*     ★ 事件队列核心（v0.6.0：载荷 param/arg1/arg2/arg3，EVT_ALL 先于类型订阅者执行）
 kernel/pmm.c       ★ 物理页帧分配器（bitmap）
 kernel/paging.c    ★ 页目录/页表 + 缺页同步修复 + 用户页 USER 位
 kernel/userland.*  ★ Ring3 用户程序 + 事件化系统调用 + 能力系统调用
 kernel/object.*    ★ 对象表（按 object_id 寻址，路径只是兼容皮）
-kernel/capability.* ★ 能力表（slot + tag + rights；mint/derive/revoke/check）
+kernel/capability.* ★ 能力表（slot + tag + rights；mint/derive/revoke/check + 状态指纹）
+kernel/replay.*    ★ 事件日志 + 影子状态对账（v0.6.0：state = fold(events)）
 kernel/kernel.c    kmain：初始化 + 注册 handler + 事件循环
 kernel/printk.c    自研格式化输出
 kernel/exception.c CPU 异常；#PF 走事件化路径
-include/           类型 / 端口 I/O / 头文件
+include/           类型 / 端口 I/O / 头文件 / hash.h（FNV-1a 状态指纹）
 tools/verify_event.py      基础事件链路验证
 tools/verify_pagefault.py  缺页事件链路验证
 tools/verify_trace.py      事件 trace 验证
 tools/verify_syscall.py    Ring3 + 事件化系统调用验证
 tools/verify_filter.py     订阅增强验证（多订阅者/优先级/过滤/EVT_ALL/丰富载荷）
 tools/verify_capability.py 命名改造验证（对象ID/能力句柄/派生收缩/伪造拒绝/撤销失效）
+tools/verify_replay.py     可重放内核验证（事件日志/影子状态对账/五维度/缺页后仍一致）
 ```

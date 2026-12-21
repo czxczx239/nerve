@@ -54,4 +54,9 @@ uint32_t cap_rights(uint32_t handle);
 uint32_t cap_live_count(void);      /* 当前有效能力数 */
 uint32_t cap_denied_count(void);    /* 累计被拒的校验次数 */
 
+/* 能力表状态指纹（v0.6.0）：按 slot 顺序把 (live,tag,object_id,rights)
+ * 混入 FNV-1a。口径与 replay.c 的影子状态指纹【完全一致】，
+ * 因此两边算出的值可以直接比——这就是对账的依据。 */
+uint32_t cap_state_digest(void);
+
 #endif

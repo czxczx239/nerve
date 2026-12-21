@@ -25,7 +25,7 @@ $Sources = @(
   "drivers\vga.c","drivers\serial.c","drivers\keyboard.c",
   "kernel\printk.c","kernel\exception.c","kernel\event.c",
   "kernel\pmm.c","kernel\paging.c","kernel\object.c","kernel\capability.c",
-  "kernel\userland.c","kernel\kernel.c"
+  "kernel\replay.c","kernel\userland.c","kernel\kernel.c"
 )
 
 $Objects = @()

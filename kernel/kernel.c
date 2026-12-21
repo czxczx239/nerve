@@ -13,6 +13,7 @@
 #include <paging.h>
 #include <object.h>
 #include <capability.h>
+#include <replay.h>
 #include <userland.h>
 
 extern uint32_t _stack_top;
@@ -21,6 +22,7 @@ static void demo_page_fault(void);   /* 前置声明：'t' 键触发 */
 static void demo_trace_dump(void);   /* 前置声明：'q' 键触发 */
 static void demo_filter_dump(void);  /* 前置声明：'f' 键触发 */
 static void demo_cap_dump(void);     /* 前置声明：'k' 键触发 */
+static void demo_replay_check(void); /* 前置声明：'r' 键触发 */
 
 /* ============================================================
  * 事件处理器：全部运行在事件循环上下文中（非中断上下文）。
@@ -43,13 +45,14 @@ static void on_boot(const event_t *e)
     printk(" |_| \\_|\\____/\\____/\\____/ \\___/ \\___/ \n");
     printk_set_color(VGA_LIGHT_GRAY, VGA_BLACK);
 
-    printk("\nnerve v0.5.0 - an event-driven kernel, not a Unix clone.\n");
+    printk("\nnerve v0.6.0 - an event-driven kernel, not a Unix clone.\n");
     printk("No fork. No signals. No paths (core). Everything is an event.\n\n");
     printk("[event] Ticks -> EVT_TIMER_TICK, keys -> EVT_KEYDOWN.\n");
     printk("[event] Page faults -> EVT_PAGEFAULT, syscalls -> EVT_SYSCALL.\n");
     printk("[cap]   Objects by ID + capability handles (no path in core).\n");
     printk("[cap]   Mint/derive/revoke/invoke all -> EVT_CAP.\n");
-    printk("[test] 't'=page fault, 'q'=trace, 'f'=stats, 'k'=cap state.\n\n");
+    printk("[replay] Event log + shadow state: state = fold(events).\n");
+    printk("[test] 't'=page fault, 'q'=trace, 'f'=stats, 'k'=cap, 'r'=replay.\n\n");
 }
 
 /* 定时器事件：每秒（100 tick @ 100Hz）打印一次 uptime。 */
@@ -99,6 +102,9 @@ static void on_keydown(const event_t *e)
     if (c == 'k') {
         demo_cap_dump();     /* 'k' = dump 能力系统状态（k for capability） */
     }
+    if (c == 'r') {
+        demo_replay_check(); /* 'r' = 对账：影子状态 vs 真实状态 */
+    }
 }
 
 static void on_keyup(const event_t *e)
@@ -136,9 +142,9 @@ static void on_cap(const event_t *e)
         "?", "?", "?", "?", "?",        /* 0..4 非能力调用 */
         "MINT", "DERIVE", "REVOKE", "INVOKE", "PATH_OPEN"  /* 5..9 */
     };
-    printk("[cap] %s arg1=%x result=%x\n",
+    printk("[cap] %s arg1=%x result=%x detail=%x\n",
            e->param <= NCALL_PATH_OPEN ? cap_ops[e->param] : "?",
-           e->arg1, e->arg2);
+           e->arg1, e->arg2, e->arg3);
 }
 
 /* 用户主动投递的事件：param=载荷, arg1=来源调用号。 */
@@ -156,6 +162,14 @@ static void on_all_events(const event_t *e)
 {
     audit_total++;
     if (e->type < EVT_COUNT) audit_by_type[e->type]++;
+}
+
+/* v0.6.0 影子状态订阅者：另一个 EVT_ALL 通配订阅者（priority=5，先于审计）。
+ * 它把每个事件喂给重放模块——记日志 + fold 影子状态 + 定期对账。
+ * 证明 nerve 的可重放路线不是空话：事件流本身就是系统的输入日志。 */
+static void on_replay_event(const event_t *e)
+{
+    replay_apply(e);
 }
 
 /* 演示：读一个未映射地址（2MB 区，初始未映射），故意触发缺页。 */
@@ -204,6 +218,19 @@ static void demo_cap_dump(void)
            cap_denied_count(), object_path_resolves());
 }
 
+/* 演示：v0.6.0 对账——影子状态（纯由事件流 fold 出来）vs 真实内核状态。
+ * 两者按同一口径算指纹：能力表 (live,tag,oid,rights) 逐槽 FNV-1a。
+ * 一致 = "系统状态确实由事件流决定"，这是可重放内核的前提。 */
+static void demo_replay_check(void)
+{
+    printk("[replay] === manual reconciliation ===\n");
+    replay_check();
+    printk("[replay] checks=%d mismatches=%d\n",
+           replay_checks(), replay_mismatches());
+    replay_log_tail(8);
+    replay_log_tail_of_type(EVT_CAP, 8);   /* 关键事件不会被 tick 刷走 */
+}
+
 /* IRQ0 中断 handler：只 post 事件，不做任何其他事 */
 static void timer_irq_handler(registers_t *regs)
 {
@@ -238,6 +265,11 @@ void kmain(uint32_t magic, multiboot_info_t *mbi)
     cap_init();
     printk("[OK] Objects (by ID) + capabilities (by handle) ready\n");
 
+    /* v0.6.0：重放模块（事件日志 + 影子状态）。取内存基线快照，所以
+     * 必须排在 pmm_init/paging_init 之后——初始状态要一致才能对账。 */
+    replay_init();
+    printk("[OK] Replay log (512) + shadow state ready\n");
+
     /* 事件系统：先初始化队列，再订阅 handler，最后才开中断 */
     event_init();
 
@@ -256,6 +288,8 @@ void kmain(uint32_t magic, multiboot_info_t *mbi)
      * - EVT_ALL 通配符订阅者审计所有事件。 */
     event_subscribe_ex(EVT_KEYDOWN, 20, filter_digit_key, on_keydown_digit_high);
     event_subscribe_ex(EVT_ALL, 0, 0, on_all_events);
+    /* v0.6.0：影子状态订阅者（priority=5，先于审计跑） */
+    event_subscribe_ex(EVT_ALL, 5, 0, on_replay_event);
     printk("[OK] Event queue ready (cap=64, multi-subscriber, priority+filter)\n");
 
     /* 定时器 100Hz，IRQ0 只 post 事件 */
