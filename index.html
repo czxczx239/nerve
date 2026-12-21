@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nerve</title>
+<meta name="description" content="事件驱动内核：事件总线取代信号与轮询，系统调用与缺页汇入同一事件流，对象按 ID 寻址、能力句柄不可伪造，状态可由事件流重建。">
+<style>
+:root {
+  --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0;
+  --card: #f6f8fa; --accent: #0969da; --code-bg: #f6f8fa; --accent-soft: #ddf4ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --line: #30363d;
+    --card: #161b22; --accent: #4493f8; --code-bg: #161b22; --accent-soft: #121d2f;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.65 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.wrap { max-width: 900px; margin: 0 auto; padding: 48px 24px 72px; }
+header { border-bottom: 1px solid var(--line); padding-bottom: 28px; margin-bottom: 36px; }
+h1 { font-size: 34px; margin: 0 0 6px; font-weight: 600; letter-spacing: -0.5px; }
+.sub { color: var(--muted); font-size: 18px; margin: 0; }
+.badges { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px; }
+.badge {
+  font-size: 12px; padding: 3px 10px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); border: 1px solid var(--line);
+  font-weight: 500;
+}
+h2 { font-size: 20px; margin: 40px 0 14px; font-weight: 600; letter-spacing: -0.2px; }
+h3 { font-size: 15px; margin: 26px 0 8px; font-weight: 600; color: var(--muted); }
+table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 14.5px; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; width: 190px; }
+code {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 13px;
+  background: var(--code-bg); padding: 2px 6px; border-radius: 5px;
+  border: 1px solid var(--line);
+}
+pre {
+  background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; overflow-x: auto; font-size: 13.5px; line-height: 1.55;
+}
+pre code { background: none; border: none; padding: 0; font-size: 13.5px; }
+ul { padding-left: 22px; }
+li { margin: 5px 0; }
+figure { margin: 22px 0; }
+figure img {
+  width: 100%; border: 1px solid var(--line); border-radius: 10px;
+  background: #000; display: block;
+}
+figcaption { color: var(--muted); font-size: 13.5px; margin-top: 10px; }
+.quote {
+  border-left: 3px solid var(--accent); background: var(--accent-soft);
+  padding: 14px 18px; border-radius: 0 10px 10px 0; margin: 20px 0;
+  font-size: 15.5px;
+}
+.note { color: var(--muted); font-size: 14px; }
+footer {
+  margin-top: 56px; padding-top: 22px; border-top: 1px solid var(--line);
+  color: var(--muted); font-size: 13.5px; display: flex;
+  justify-content: space-between; flex-wrap: wrap; gap: 10px;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>nerve</h1>
+<p class="sub">事件驱动的内核 — 不是 Unix 克隆，一切都是事件</p>
+<div class="badges"><span class="badge">32-bit x86</span><span class="badge">非 Unix 范式</span><span class="badge">state = fold(events)</span><span class="badge">MIT License</span></div>
+</header>
+
+<p>Unix 的骨架是「进程 + 信号 + 轮询 + 路径」。nerve 换掉其中几条：中断、系统调用、缺页、键盘全部变成同一条总线上的事件；对象按 ID 寻址，路径只是兼容外壳；用户态持不可伪造的能力句柄。</p>
+
+<h2>核心能力</h2>
+<ul>
+<li><strong>事件总线</strong>：64 项静态队列、ISR-safe 入队、run-to-completion 分发；多订阅者按优先级排序、每订阅者过滤、<code>EVT_ALL</code> 通配审计</li><li><strong>异常也事件化</strong>：缺页不 panic —— 同步做最小修复后 <code>post EVT_PAGEFAULT</code>，由事件循环统一观测</li><li><strong>系统调用即事件</strong>：每次 <code>int 0x80</code> 先 <code>post EVT_SYSCALL</code> 再执行；用户还能主动投递事件</li><li><strong>命名改造</strong>：对象只按 ID 寻址，用户态持能力句柄（<code>handle = (tag&lt;&lt;16)|slot</code>），派生只能缩小权限、撤销后旧句柄永久失效；路径仅是兼容皮</li><li><strong>事件日志 + 影子状态对账</strong>：512 条事件日志；影子状态纯由事件流 fold，与真实状态按同一口径算 FNV-1a 指纹逐维度比对，每 32 个事件自动对账、按 <code>r</code> 键手动对账</li>
+</ul>
+
+<h2>规格</h2>
+<table>
+<tr><th>范式</th><td>事件驱动：不用信号、不用轮询、不把路径当核心寻址</td></tr><tr><th>事件载体</th><td><code>type / param / arg1 / arg2 / arg3</code>（v0.6.0 增加 arg3）</td></tr><tr><th>订阅模型</th><td>每类型 4 个订阅槽、优先级降序稳定排序、filter、<code>EVT_ALL</code> 通配</td></tr><tr><th>内存</th><td>PMM bitmap + 需求分页；缺页同步修复后事件化</td></tr><tr><th>用户态</th><td>Ring3 + TSS + <code>int 0x80</code>（DPL=3）</td></tr><tr><th>命名</th><td>对象 ID + 能力句柄（slot + tag + rights），路径为兼容层</td></tr><tr><th>可重放性</th><td>事件日志 512 条 + 五维对账（能力表指纹 / 能力数 / 页数 / 缺页 / 流完整性）</td></tr><tr><th>验证</th><td>七套 QEMU 脚本共 69 项检查</td></tr>
+</table>
+
+<figure><img src="assets/nerve-events.png" alt="nerve 事件流实拍"><figcaption>QEMU 实拍：内核启动后屏幕上的就是事件流本身 —— 每次系统调用、每次能力操作都是一个带完整载荷的事件，包括能力句柄、结果与权限位。</figcaption></figure>
+
+<h2>构建与运行</h2>
+<pre><code>powershell -ExecutionPolicy Bypass -File build.ps1</code></pre>
+<h3>运行</h3>
+<pre><code>qemu-system-i386 \
+  -kernel build/nerve.elf \
+  -serial stdio -no-reboot -m 128</code></pre>
+
+<h2>版本</h2>
+<table>
+<tr><th style="width:190px">标签</th><th>内容</th></tr>
+<tr><td><code>v0.6.0</code></td><td>可重放内核：事件日志 + 影子状态对账</td></tr><tr><td><code>v0.5.0</code></td><td>命名改造：对象 ID + 能力句柄 + 路径兼容层</td></tr><tr><td><code>v0.4.0</code></td><td>订阅增强：多订阅者 / 优先级 / 过滤 / EVT_ALL</td></tr><tr><td><code>v0.3.0</code></td><td>Ring3 用户态与事件化系统调用</td></tr><tr><td><code>v0.2.0</code></td><td>内存地基（PMM + 分页）与缺页事件化</td></tr><tr><td><code>v0.1.0</code></td><td>事件队列核心</td></tr>
+</table>
+
+<h2>仓库</h2>
+<ul>
+<li><a href="https://github.com/czxczx239/nerve">源码仓库</a></li><li><a href="https://github.com/czxczx239/aster-kernel">同作者的 Aster Kernel</a>（传统 Unix 风格路线）</li>
+</ul>
+
+<footer>
+<span>nerve — MIT License</span>
+<span>设计文档见仓库 docs/DESIGN.md</span>
+</footer>
+</div>
+</body>
+</html>
