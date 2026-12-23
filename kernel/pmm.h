@@ -18,6 +18,11 @@
 /* 用 multiboot 提供的内存信息初始化，标记内核/栈占用区 */
 void pmm_init(multiboot_info_t *mbi);
 
+/* v0.7.0：静默重置 PMM（等价 pmm_init 但不打印）。
+ * 确定性：同样的 multiboot 信息 → 同样的 bitmap → 同样的基线，
+ * 所以全量重放时"重置后的已用页数"必然等于原实例的基线。 */
+void pmm_reset(multiboot_info_t *mbi);
+
 /* 分配一页，返回物理地址；0 = 无可用页 */
 uint32_t pmm_alloc_page(void);
 

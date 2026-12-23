@@ -43,6 +43,11 @@ void paging_init(void)
 
 int paging_handle_fault(uint32_t vaddr, uint32_t err_code)
 {
+    return paging_handle_fault_ex(vaddr, err_code, 1);
+}
+
+int paging_handle_fault_ex(uint32_t vaddr, uint32_t err_code, int post_event)
+{
     uint32_t pdi = vaddr >> 22;
     uint32_t pti = (vaddr >> 12) & 0x3FFu;
 
@@ -66,8 +71,11 @@ int paging_handle_fault(uint32_t vaddr, uint32_t err_code)
 
     /* 关键：把"缺页"这件事作为事件投递。事件循环里的 handler 会观测、
      * 统计、打印这次缺页——异常不再靠 IDT 直接 panic，而是汇入统一事件流。
-     * v0.4.0：arg1 带 error code，一次投递携带完整上下文。 */
-    event_post_ex(EVT_PAGEFAULT, vaddr, err_code, 0);
+     * v0.4.0：arg1 带 error code，一次投递携带完整上下文。
+     * v0.7.0：重放时 post_event=0，避免把新事件塞回正在被重放的输入流。 */
+    if (post_event) {
+        event_post_ex(EVT_PAGEFAULT, vaddr, err_code, 0);
+    }
     return 1;
 }
 
@@ -89,3 +97,24 @@ void paging_mark_user_page(uint32_t vaddr)
 }
 
 uint32_t paging_demand_faults(void) { return demand_count; }
+
+/* v0.7.0：重置页表与 CR3（不打印）。全量重放时用它把"按需映射"清回初始态，
+ * 之后按事件日志重新触发缺页，映射会被一模一样地重建出来。 */
+void paging_reset(void)
+{
+    for (uint32_t i = 0; i < PD_ENTRIES; i++) page_dir[i] = 0;
+    for (uint32_t i = 0; i < PT_ENTRIES; i++) page_table[i] = 0;
+
+    for (uint32_t i = 0; i < 512u; i++) {
+        page_table[i] = (i * 0x1000u) | PAGE_PRESENT | PAGE_RW;
+    }
+    page_dir[0] = paddr_of(page_table) | PAGE_PRESENT | PAGE_RW | PAGE_USER;
+
+    __asm__ volatile ("mov %0, %%cr3" :: "r"(paddr_of(page_dir)));
+    uint32_t cr0;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= 0x80000000u;
+    __asm__ volatile ("mov %%cr0, %0" :: "r"(cr0));
+
+    demand_count = 0;   /* 缺页计数也回到初始态，重放时重新数一遍 */
+}

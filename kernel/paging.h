@@ -15,6 +15,12 @@ void paging_init(void);
  * 返回 1=成功（调用方 iret 后 fault 指令重执行即成功），0=非预期缺页。
  * 由 #PF 中断处理器同步调用——这是 x86 fault 语义的硬性要求。 */
 int paging_handle_fault(uint32_t vaddr, uint32_t err_code);
+/* v0.7.0：重放专用变体。post_event=0 时【不】向事件总线投递 EVT_PAGEFAULT——
+ * 重放时若继续投递，会往队列和日志里塞新事件，污染重放所依据的输入。 */
+int paging_handle_fault_ex(uint32_t vaddr, uint32_t err_code, int post_event);
+/* 重置页表与 CR3（v0.7.0 全量重放用）。等价于重新 paging_init，
+ * 但不打印。调用前应先 pmm_init 重置 PMM。 */
+void paging_reset(void);
 
 /* 把指定虚拟地址所在的 4KB 页标记为 User 权限（供 Ring3 用户代码/栈使用）。
  * 低半 identity map 下虚拟=物理，直接改页表项的 USER 位。 */

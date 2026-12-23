@@ -51,6 +51,8 @@ def main():
     try:
         sock = socket.create_connection(("127.0.0.1", PORT), timeout=2)
         sock.settimeout(0.3)
+        sock.sendall(b"sendkey t\n")   # 触发一次缺页：让日志里包含 EVT_PAGEFAULT
+        time.sleep(1.0)
         sock.sendall(b"sendkey p\n")   # 全量重放
         time.sleep(1.5)
         sock.sendall(b"sendkey r\n")   # 重放之后再对账一次
@@ -73,17 +75,18 @@ def main():
     text = "".join(log)
     print(text)
 
-    m = re.search(r"before : digest=0x([0-9a-f]+) live=(\d+) counter=(\d+) resolves=(\d+) cap_events=(\d+)", text)
+    m = re.search(r"before : digest=0x([0-9a-f]+) live=(\d+) counter=(\d+) resolves=(\d+) pages=(\d+) faults=(\d+) \(cap=(\d+) pf=(\d+)\)", text)
     before = m.groups() if m else None
 
-    m = re.search(r"after  : digest=0x([0-9a-f]+) live=(\d+) counter=(\d+) resolves=(\d+)", text)
+    m = re.search(r"after  : digest=0x([0-9a-f]+) live=(\d+) counter=(\d+) resolves=(\d+) pages=(\d+) faults=(\d+)", text)
     after = m.groups() if m else None
 
-    m = re.search(r"shadow : digest=0x([0-9a-f]+) live=(\d+)", text)
+    m = re.search(r"shadow : digest=0x([0-9a-f]+) live=(\d+) pages=(\d+) faults=(\d+)", text)
     shadow = m.groups() if m else None
 
-    m = re.search(r"replayed (\d+) capability events", text)
+    m = re.search(r"replayed (\d+) capability \+ (\d+) pagefault events", text)
     replayed = int(m.group(1)) if m else -1
+    replayed_pf = int(m.group(2)) if m else -1
 
     result_ok = "REPLAY OK - state rebuilt from the event log" in text
 
@@ -98,7 +101,11 @@ def main():
         "live capability count identical": bool(before) and bool(after) and before[1] == after[1],
         "counter value identical": bool(before) and bool(after) and before[2] == after[2],
         "path resolves identical": bool(before) and bool(after) and before[3] == after[3],
-        "shadow matches rebuilt state": bool(shadow) and bool(after) and shadow[0] == after[0],
+        "physical pages identical": bool(before) and bool(after) and before[4] == after[4],
+        "page fault count identical": bool(before) and bool(after) and before[5] == after[5],
+        "page faults replayed": replayed_pf >= 1,
+        "shadow matches rebuilt state": bool(shadow) and bool(after) and shadow[0] == after[0]
+                                          and shadow[2] == after[4] and shadow[3] == after[5],
         "result is REPLAY OK": result_ok,
         "system still consistent after replay": bool(last) and last[0] == "MATCH",
         "no panic": "NERVE PANIC" not in text,

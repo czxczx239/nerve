@@ -24,7 +24,20 @@ static inline void bit_clear(uint32_t page)
     pmm_bitmap[page >> 3] &= (uint8_t)~(1u << (page & 7u));
 }
 
+static void pmm_setup(multiboot_info_t *mbi, int verbose);
+
 void pmm_init(multiboot_info_t *mbi)
+{
+    pmm_setup(mbi, 1);
+}
+
+/* v0.7.0：静默重置（重放时用）。与 pmm_init 完全同逻辑，只是不打印。 */
+void pmm_reset(multiboot_info_t *mbi)
+{
+    pmm_setup(mbi, 0);
+}
+
+static void pmm_setup(multiboot_info_t *mbi, int verbose)
 {
     /* 全部先标记为占用，再逐页释放可用区——避免遗漏 */
     for (uint32_t i = 0; i < sizeof(pmm_bitmap); i++) {
@@ -55,8 +68,10 @@ void pmm_init(multiboot_info_t *mbi)
     }
     alloc_hint = kernel_end_page;
 
-    printk("[OK] PMM ready: %d pages (%d KB), free=%d\n",
-           total_pages, total_pages * 4u, free_pages);
+    if (verbose) {
+        printk("[OK] PMM ready: %d pages (%d KB), free=%d\n",
+               total_pages, total_pages * 4u, free_pages);
+    }
 }
 
 uint32_t pmm_alloc_page(void)

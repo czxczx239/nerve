@@ -1,6 +1,7 @@
 #include <replay.h>
 #include <capability.h>
 #include <userland.h>
+#include <multiboot.h>
 #include <pmm.h>
 #include <paging.h>
 #include <object.h>
@@ -100,8 +101,11 @@ static void shadow_apply_cap(const event_t *e)
     }
 }
 
-void replay_init(void)
+static multiboot_info_t *g_mbi = 0;   /* 保存 multiboot 信息：重放时重置 PMM 要用 */
+
+void replay_init(multiboot_info_t *mbi)
 {
+    g_mbi = mbi;
     log_head = 0;
     log_count = 0;
     events_seen = 0;
@@ -289,9 +293,10 @@ uint32_t replay_mismatches(void) { return mismatches; }
  * v0.7.0：能力子系统全量重放
  * ============================================================ */
 
-/* 只重置影子的能力部分。
- * faults / pages 保持原值——本版不重置 PMM 与页表，两者仍是原状态。 */
-void shadow_reset_caps(void)
+/* 重置影子【全部】：能力 + 缺页计数 + 页数基线。
+ * 页数基线必须取【重置 PMM 之后】的实际已用页数——原实例的基线也是
+ * pmm_init 之后的同一值（PMM 初始化是确定性的），两者必然相等。 */
+void shadow_reset_all(void)
 {
     for (uint32_t i = 0; i < CAP_SLOTS; i++) {
         shcap[i].live = 0;
@@ -301,6 +306,9 @@ void shadow_reset_caps(void)
     }
     sh_next_tag = 1;
     sh_live = 0;
+    sh_faults = 0;
+    sh_pages_base = pmm_total_pages() - pmm_free_pages();
+    sh_pages_used = sh_pages_base;
 }
 
 uint32_t replay_cap_events(void)
@@ -312,42 +320,71 @@ uint32_t replay_cap_events(void)
     return n;
 }
 
+uint32_t replay_fault_events(void)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < log_count; i++) {
+        if (log_buf[i].type == EVT_PAGEFAULT) n++;
+    }
+    return n;
+}
+
 int replay_full(void)
 {
     uint32_t before_digest, before_live, before_counter, before_resolves;
+    uint32_t before_pages, before_faults;
     uint32_t after_digest, after_live, after_counter, after_resolves;
-    uint32_t sd, sl;
-    uint32_t replayed = 0;
+    uint32_t after_pages, after_faults;
+    uint32_t sd, sl, sf, sp;
+    uint32_t replayed_cap = 0, replayed_pf = 0;
+    uint32_t flags;
     int ok = 1;
     object_t *ctr;
 
     /* 1) 快照原状态（关中断读，避免 IRQ 落在快照与重置之间） */
-    uint32_t flags = irq_disable();
-    before_digest  = cap_state_digest();
-    before_live    = cap_live_count();
-    ctr            = object_by_id(OID_COUNTER);
-    before_counter = ctr ? ctr->value : 0;
+    flags = irq_disable();
+    before_digest   = cap_state_digest();
+    before_live     = cap_live_count();
+    ctr             = object_by_id(OID_COUNTER);
+    before_counter  = ctr ? ctr->value : 0;
     before_resolves = object_path_resolves();
+    before_pages    = pmm_total_pages() - pmm_free_pages();
+    before_faults   = paging_demand_faults();
     irq_restore(flags);
 
-    printk("[replay] === full replay: capability subsystem ===\n");
-    printk("[replay] before : digest=%08x live=%d counter=%d resolves=%d cap_events=%d\n",
+    printk("[replay] === full replay: capability + memory ===\n");
+    printk("[replay] before : digest=%08x live=%d counter=%d resolves=%d pages=%d faults=%d (cap=%d pf=%d)\n",
            before_digest, before_live, before_counter, before_resolves,
-           replay_cap_events());
+           before_pages, before_faults, replay_cap_events(), replay_fault_events());
 
-    /* 2) 清空真实状态（能力表 + 对象表）与影子的能力部分 */
+    /* 2) 全部重置：PMM + 页表 + 能力表 + 对象表 + 影子
+     * PMM 初始化是确定性的（同样的 multiboot 信息 → 同样的 bitmap），
+     * 所以重置后的已用页数必然等于原实例的基线。 */
+    pmm_reset(g_mbi);
+    paging_reset();
     cap_init();
     object_init();
-    shadow_reset_caps();
+    shadow_reset_all();
 
-    /* 3) 按日志顺序重放能力事件——真的调用内核 API */
+    /* 3) 按日志顺序重放所有【改变状态】的事件 */
     for (uint32_t i = 0; i < log_count; i++) {
         replay_rec_t *r = &log_buf[i];
         event_t ev;
 
+        if (r->type == EVT_PAGEFAULT) {
+            /* 重放缺页：真的重建映射。post_event=0——若继续投递，就会往
+             * 正在被重放的输入流里塞新事件。返回 0 表示没能建立映射
+             * （地址已映射或非预期），此时真实页数不变，影子也不该加。 */
+            if (paging_handle_fault_ex(r->param, r->arg1, 0)) {
+                sh_faults++;
+                sh_pages_used++;
+            }
+            replayed_pf++;
+            continue;
+        }
         if (r->type != EVT_CAP) continue;
-        replayed++;
 
+        replayed_cap++;
         ev.type = r->type;
         ev.param = r->param;
         ev.arg1 = r->arg1;
@@ -379,9 +416,9 @@ int replay_full(void)
         case NCALL_PATH_OPEN: {
             /* 事件里记的是【解析出的对象 ID】。这里还原成走兼容皮按路径
              * 打开，这样 path_resolves 计数也能一并重建。 */
-            const char *p = object_path_of(r->arg1);
-            if (p) {
-                uint32_t id = object_path_resolve(p);
+            const char *pth = object_path_of(r->arg1);
+            if (pth) {
+                uint32_t id = object_path_resolve(pth);
                 if (id) cap_mint(id, r->arg3);
             }
             break;
@@ -395,25 +432,36 @@ int replay_full(void)
     }
 
     /* 4) 对比：重建后的真实状态 vs 原快照；影子 vs 重建后的真实 */
-    after_digest = cap_state_digest();
-    after_live   = cap_live_count();
-    ctr          = object_by_id(OID_COUNTER);
-    after_counter = ctr ? ctr->value : 0;
+    after_digest   = cap_state_digest();
+    after_live     = cap_live_count();
+    ctr            = object_by_id(OID_COUNTER);
+    after_counter  = ctr ? ctr->value : 0;
     after_resolves = object_path_resolves();
+    after_pages    = pmm_total_pages() - pmm_free_pages();
+    after_faults   = paging_demand_faults();
     sd = shadow_digest();
     sl = shadow_live_count();
+    sf = shadow_fault_count();
+    sp = shadow_pages_used();
 
-    if (after_digest != before_digest)   ok = 0;
-    if (after_live   != before_live)     ok = 0;
-    if (after_counter != before_counter) ok = 0;
+    if (after_digest != before_digest)     ok = 0;
+    if (after_live != before_live)         ok = 0;
+    if (after_counter != before_counter)   ok = 0;
     if (after_resolves != before_resolves) ok = 0;
-    if (sd != after_digest)              ok = 0;
-    if (sl != after_live)                ok = 0;
+    if (after_pages != before_pages)       ok = 0;
+    if (after_faults != before_faults)     ok = 0;
+    if (sd != after_digest)                ok = 0;
+    if (sl != after_live)                  ok = 0;
+    if (sf != after_faults)                ok = 0;
+    if (sp != after_pages)                 ok = 0;
 
-    printk("[replay] replayed %d capability events (PMM/pages not reset)\n", replayed);
-    printk("[replay] after  : digest=%08x live=%d counter=%d resolves=%d\n",
-           after_digest, after_live, after_counter, after_resolves);
-    printk("[replay] shadow : digest=%08x live=%d\n", sd, sl);
+    printk("[replay] replayed %d capability + %d pagefault events\n",
+           replayed_cap, replayed_pf);
+    printk("[replay] after  : digest=%08x live=%d counter=%d resolves=%d pages=%d faults=%d\n",
+           after_digest, after_live, after_counter, after_resolves,
+           after_pages, after_faults);
+    printk("[replay] shadow : digest=%08x live=%d pages=%d faults=%d\n",
+           sd, sl, sp, sf);
     printk("[replay] RESULT: %s\n",
            ok ? "REPLAY OK - state rebuilt from the event log"
               : "REPLAY FAILED - rebuilt state differs from the original");

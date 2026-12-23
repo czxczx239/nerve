@@ -3,6 +3,7 @@
 
 #include <types.h>
 #include <event.h>
+#include <multiboot.h>
 
 /* ============================================================
  * nerve v0.6.0：事件日志 + 影子状态对账（"可重放内核"的第一刀）
@@ -48,7 +49,7 @@ typedef struct {
 } shadow_cap_t;
 
 /* 初始化：清日志、清影子状态、取内存基线快照 */
-void replay_init(void);
+void replay_init(multiboot_info_t *mbi);
 
 /* 影子状态 fold：把一个事件应用到影子状态上（事件循环上下文调用） */
 void replay_apply(const event_t *e);
@@ -92,7 +93,8 @@ uint32_t replay_mismatches(void);     /* 累计不一致次数 */
  * 就成了循环论证（同一批输入 fold 两次当然相等）。
  * ============================================================ */
 int replay_full(void);
-void shadow_reset_caps(void);          /* 只清影子的能力部分（不动 faults/pages） */
+void shadow_reset_all(void);           /* 清影子全部（能力 + 缺页 + 页数基线） */
 uint32_t replay_cap_events(void);      /* 日志里的能力事件条数 */
+uint32_t replay_fault_events(void);    /* 日志里的缺页事件条数 */
 
 #endif

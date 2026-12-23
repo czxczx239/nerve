@@ -280,7 +280,7 @@ void kmain(uint32_t magic, multiboot_info_t *mbi)
 
     /* v0.6.0：重放模块（事件日志 + 影子状态）。取内存基线快照，所以
      * 必须排在 pmm_init/paging_init 之后——初始状态要一致才能对账。 */
-    replay_init();
+    replay_init(mbi);
     printk("[OK] Replay log (512) + shadow state ready\n");
 
     /* 事件系统：先初始化队列，再订阅 handler，最后才开中断 */
