@@ -48,3 +48,11 @@ uint32_t object_path_resolve(const char *path)
 }
 
 uint32_t object_path_resolves(void) { return path_resolves; }
+
+const char *object_path_of(uint32_t id)
+{
+    for (uint32_t i = 0; i < OBJ_COUNT; i++) {
+        if (objects[i].id == id) return objects[i].compat_path;
+    }
+    return 0;
+}

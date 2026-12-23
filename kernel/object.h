@@ -41,6 +41,9 @@ object_t *object_by_id(uint32_t id);
 /* 兼容皮：路径 -> 对象 ID。找不到返回 0。 */
 uint32_t object_path_resolve(const char *path);
 
+/* 反查：对象 ID -> 兼容路径（重放时需要把"按 ID 打开"还原成"按路径打开"）。 */
+const char *object_path_of(uint32_t id);
+
 /* 统计：兼容皮被用了几次（证明它是可选外挂） */
 uint32_t object_path_resolves(void);
 

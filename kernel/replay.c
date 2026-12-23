@@ -284,3 +284,138 @@ int replay_check(int verbose)
 
 uint32_t replay_checks(void)     { return checks; }
 uint32_t replay_mismatches(void) { return mismatches; }
+
+/* ============================================================
+ * v0.7.0：能力子系统全量重放
+ * ============================================================ */
+
+/* 只重置影子的能力部分。
+ * faults / pages 保持原值——本版不重置 PMM 与页表，两者仍是原状态。 */
+void shadow_reset_caps(void)
+{
+    for (uint32_t i = 0; i < CAP_SLOTS; i++) {
+        shcap[i].live = 0;
+        shcap[i].tag = 0;
+        shcap[i].object_id = 0;
+        shcap[i].rights = 0;
+    }
+    sh_next_tag = 1;
+    sh_live = 0;
+}
+
+uint32_t replay_cap_events(void)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < log_count; i++) {
+        if (log_buf[i].type == EVT_CAP) n++;
+    }
+    return n;
+}
+
+int replay_full(void)
+{
+    uint32_t before_digest, before_live, before_counter, before_resolves;
+    uint32_t after_digest, after_live, after_counter, after_resolves;
+    uint32_t sd, sl;
+    uint32_t replayed = 0;
+    int ok = 1;
+    object_t *ctr;
+
+    /* 1) 快照原状态（关中断读，避免 IRQ 落在快照与重置之间） */
+    uint32_t flags = irq_disable();
+    before_digest  = cap_state_digest();
+    before_live    = cap_live_count();
+    ctr            = object_by_id(OID_COUNTER);
+    before_counter = ctr ? ctr->value : 0;
+    before_resolves = object_path_resolves();
+    irq_restore(flags);
+
+    printk("[replay] === full replay: capability subsystem ===\n");
+    printk("[replay] before : digest=%08x live=%d counter=%d resolves=%d cap_events=%d\n",
+           before_digest, before_live, before_counter, before_resolves,
+           replay_cap_events());
+
+    /* 2) 清空真实状态（能力表 + 对象表）与影子的能力部分 */
+    cap_init();
+    object_init();
+    shadow_reset_caps();
+
+    /* 3) 按日志顺序重放能力事件——真的调用内核 API */
+    for (uint32_t i = 0; i < log_count; i++) {
+        replay_rec_t *r = &log_buf[i];
+        event_t ev;
+
+        if (r->type != EVT_CAP) continue;
+        replayed++;
+
+        ev.type = r->type;
+        ev.param = r->param;
+        ev.arg1 = r->arg1;
+        ev.arg2 = r->arg2;
+        ev.arg3 = r->arg3;
+
+        switch (r->param) {
+        case NCALL_CAP_MINT:
+            /* arg1 = 对象 ID, arg3 = 权限位 */
+            cap_mint(r->arg1, r->arg3);
+            break;
+
+        case NCALL_CAP_DERIVE:
+            /* arg1 = 父句柄, arg3 = 子权限位（权限只能缩小） */
+            cap_derive(r->arg1, r->arg3);
+            break;
+
+        case NCALL_CAP_REVOKE:
+            cap_revoke(r->arg1);
+            break;
+
+        case NCALL_CAP_INVOKE:
+            /* arg1 = 句柄, arg3 = 子操作。真的执行一次——这是重放与
+             * "只重演影子"的关键区别。COP_WRITE 因为用户栈指针在重放
+             * 语境下无效会被边界检查拒绝，但它不影响能力表状态。 */
+            cap_invoke(r->arg1, r->arg3, 0);
+            break;
+
+        case NCALL_PATH_OPEN: {
+            /* 事件里记的是【解析出的对象 ID】。这里还原成走兼容皮按路径
+             * 打开，这样 path_resolves 计数也能一并重建。 */
+            const char *p = object_path_of(r->arg1);
+            if (p) {
+                uint32_t id = object_path_resolve(p);
+                if (id) cap_mint(id, r->arg3);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+
+        /* 影子同步 fold：重放之后，影子也应当等于重建出来的真实状态 */
+        shadow_apply_cap(&ev);
+    }
+
+    /* 4) 对比：重建后的真实状态 vs 原快照；影子 vs 重建后的真实 */
+    after_digest = cap_state_digest();
+    after_live   = cap_live_count();
+    ctr          = object_by_id(OID_COUNTER);
+    after_counter = ctr ? ctr->value : 0;
+    after_resolves = object_path_resolves();
+    sd = shadow_digest();
+    sl = shadow_live_count();
+
+    if (after_digest != before_digest)   ok = 0;
+    if (after_live   != before_live)     ok = 0;
+    if (after_counter != before_counter) ok = 0;
+    if (after_resolves != before_resolves) ok = 0;
+    if (sd != after_digest)              ok = 0;
+    if (sl != after_live)                ok = 0;
+
+    printk("[replay] replayed %d capability events (PMM/pages not reset)\n", replayed);
+    printk("[replay] after  : digest=%08x live=%d counter=%d resolves=%d\n",
+           after_digest, after_live, after_counter, after_resolves);
+    printk("[replay] shadow : digest=%08x live=%d\n", sd, sl);
+    printk("[replay] RESULT: %s\n",
+           ok ? "REPLAY OK - state rebuilt from the event log"
+              : "REPLAY FAILED - rebuilt state differs from the original");
+    return ok;
+}

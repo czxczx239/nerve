@@ -72,4 +72,27 @@ int replay_check(int verbose);
 uint32_t replay_checks(void);         /* 累计对账次数 */
 uint32_t replay_mismatches(void);     /* 累计不一致次数 */
 
+/* ============================================================
+ * v0.7.0：能力子系统全量重放
+ *
+ * v0.6.0 证明了"影子状态 == 真实状态"（持续验证 fold 关系成立）。
+ * 这一版更进一步：把真实状态【清空】，只靠事件日志把它【重建】出来，
+ * 再与重建前的状态逐项比对。
+ *
+ * 范围（刻意收窄，1 小时内可完成且命题完整）：
+ *   - 重置：能力表（cap_init）+ 对象表（object_init）
+ *   - 重放：事件日志里的 EVT_CAP 事件，【真的调用内核 API】
+ *     （cap_mint / cap_derive / cap_revoke / cap_invoke）
+ *   - 不重放：EVT_PAGEFAULT（PMM 与页表不重置）、EVT_SYSCALL、
+ *     EVT_TIMER_TICK / EVT_KEYDOWN / EVT_USER_PING（不改状态）
+ *   - 对比：能力表指纹、有效能力数、counter 值、path_resolves 计数，
+ *     以及【重放后的影子指纹 == 重放后的真实指纹】
+ *
+ * 关键：重放执行的是真实操作，不是只重演影子——否则"状态可由事件重建"
+ * 就成了循环论证（同一批输入 fold 两次当然相等）。
+ * ============================================================ */
+int replay_full(void);
+void shadow_reset_caps(void);          /* 只清影子的能力部分（不动 faults/pages） */
+uint32_t replay_cap_events(void);      /* 日志里的能力事件条数 */
+
 #endif

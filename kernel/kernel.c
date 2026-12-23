@@ -23,6 +23,7 @@ static void demo_trace_dump(void);   /* 前置声明：'q' 键触发 */
 static void demo_filter_dump(void);  /* 前置声明：'f' 键触发 */
 static void demo_cap_dump(void);     /* 前置声明：'k' 键触发 */
 static void demo_replay_check(void); /* 前置声明：'r' 键触发 */
+static void demo_replay_full(void);  /* 前置声明：'p' 键触发 */
 
 /* ============================================================
  * 事件处理器：全部运行在事件循环上下文中（非中断上下文）。
@@ -45,14 +46,15 @@ static void on_boot(const event_t *e)
     printk(" |_| \\_|\\____/\\____/\\____/ \\___/ \\___/ \n");
     printk_set_color(VGA_LIGHT_GRAY, VGA_BLACK);
 
-    printk("\nnerve v0.6.0 - an event-driven kernel, not a Unix clone.\n");
+    printk("\nnerve v0.7.0 - an event-driven kernel, not a Unix clone.\n");
     printk("No fork. No signals. No paths (core). Everything is an event.\n\n");
     printk("[event] Ticks -> EVT_TIMER_TICK, keys -> EVT_KEYDOWN.\n");
     printk("[event] Page faults -> EVT_PAGEFAULT, syscalls -> EVT_SYSCALL.\n");
     printk("[cap]   Objects by ID + capability handles (no path in core).\n");
     printk("[cap]   Mint/derive/revoke/invoke all -> EVT_CAP.\n");
     printk("[replay] Event log + shadow state: state = fold(events).\n");
-    printk("[test] 't'=page fault, 'q'=trace, 'f'=stats, 'k'=cap, 'r'=replay.\n\n");
+    printk("[replay] 'p' replays the log and rebuilds the state.\n");
+    printk("[test] 't'=page fault, 'q'=trace, 'f'=stats, 'k'=cap, 'r'=check, 'p'=replay.\n\n");
 }
 
 /* 定时器事件：每秒（100 tick @ 100Hz）打印一次 uptime。 */
@@ -104,6 +106,9 @@ static void on_keydown(const event_t *e)
     }
     if (c == 'r') {
         demo_replay_check(); /* 'r' = 对账：影子状态 vs 真实状态 */
+    }
+    if (c == 'p') {
+        demo_replay_full();  /* 'p' = play：清空能力系统，按事件日志重建 */
     }
 }
 
@@ -229,6 +234,14 @@ static void demo_replay_check(void)
            replay_checks(), replay_mismatches());
     replay_log_tail(8);
     replay_log_tail_of_type(EVT_CAP, 8);   /* 关键事件不会被 tick 刷走 */
+}
+
+/* 演示：v0.7.0 全量重放——清空能力子系统，只靠事件日志把它重建出来，
+ * 再与重建前的状态逐项比对。若一致，就证明"状态确实由事件流决定"。 */
+static void demo_replay_full(void)
+{
+    printk("[replay] === manual full replay ===\n");
+    replay_full();
 }
 
 /* IRQ0 中断 handler：只 post 事件，不做任何其他事 */

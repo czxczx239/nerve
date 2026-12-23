@@ -48,7 +48,7 @@ void userland_init(void)
  * 每个操作先 post(EVT_CAP) 进入事件流，再执行，结果写回 eax。
  * 关键：nerve 的用户 NOT open 路径直接访问对象——必须先拿到能力句柄，
  *       每次 INVOKE 都经 cap_check 校验，权限不足/伪造/撤销一律拒绝。 */
-static uint32_t do_cap_invoke(uint32_t handle, uint32_t op, uint32_t arg)
+uint32_t cap_invoke(uint32_t handle, uint32_t op, uint32_t arg)
 {
     uint32_t obj_id = cap_object_id(handle);   /* 无效 handle -> 0 */
     uint32_t need = 0;
@@ -135,7 +135,7 @@ void syscall_dispatch(registers_t *regs)
         break;
     }
     case NCALL_CAP_INVOKE: {
-        uint32_t r = do_cap_invoke(regs->ebx, regs->ecx, regs->edx);
+        uint32_t r = cap_invoke(regs->ebx, regs->ecx, regs->edx);
         event_post_ex4(EVT_CAP, NCALL_CAP_INVOKE, regs->ebx, r, regs->ecx);
         regs->eax = r;
         break;

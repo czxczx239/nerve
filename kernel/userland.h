@@ -37,6 +37,11 @@
 #define COP_INC    2u   /* 递增对象值（OBJ_COUNTER） */
 #define COP_WRITE  3u   /* 输出字符串（OBJ_SERIAL，edx=用户栈字符串地址） */
 
+/* 能力调用：内核侧的实际执行体。
+ * v0.7.0 把它暴露出来，是为了让重放器能【真的重新执行】一次 INVOKE，
+ * 而不是只重演影子状态——否则"状态可由事件重建"就只是循环论证。 */
+uint32_t cap_invoke(uint32_t handle, uint32_t op, uint32_t arg);
+
 /* 初始化 TSS + int0x80 门 + 用户页权限 */
 void userland_init(void);
 
