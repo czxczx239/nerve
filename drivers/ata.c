@@ -62,6 +62,38 @@ static int ata_wait_drq(void)
     return 0;
 }
 
+
+/* 传输结束后的 400ns 延迟（OSDev: "give the drive a 400ns delay to reset
+ * its DRQ bit"）。少了这一步，紧接着的【写】命令会因为 DRQ 还挂着而被
+ * 设备忽略——表现就是 DRQ 永远不来。 */
+static void ata_settle(void)
+{
+    for (int i = 0; i < 5; i++) (void)inb(ATA_ALTSTATUS);
+}
+
+/* 发命令前的就绪检查：BSY 与 DRQ 都必须是 0（OSDev 的轮询模板要求）。 */
+static int ata_ready(void)
+{
+    uint32_t guard = 0;
+    for (;;) {
+        uint8_t s = inb(ATA_STATUS);
+        if (!(s & (ATA_SR_BSY | ATA_SR_DRQ))) return 0;
+        if (++guard > 2000000u) return -1;
+    }
+}
+
+/* Cache Flush（0xE7）：OSDev 要求每次写命令后刷新硬件写缓存，
+ * 否则后续写命令可能"静默失败"。 */
+static void ata_flush_cache(void)
+{
+    uint32_t guard = 0;
+    outb(ATA_COMMAND, 0xE7u);
+    while (inb(ATA_STATUS) & ATA_SR_BSY) {
+        if (++guard > 2000000u) return;
+    }
+    ata_settle();
+}
+
 int ata_init(void)
 {
     uint8_t s;
@@ -111,6 +143,7 @@ int ata_read_sectors(uint32_t lba, uint8_t count, void *buf)
     /* 寄存器顺序按 OSDev Wiki <ATA_PIO_Mode>（读写一致）：
      * Drive/Head -> SECCOUNT -> LBAlo -> LBAmid -> LBAhi -> Command。
      * 先选设备再填 LBA，最后发命令。 */
+    if (ata_ready() != 0) return -13;   /* BSY/DRQ 未清 -> 设备还在忙 */
     outb(ATA_DRIVE, 0xE0u | ((lba >> 24) & 0x0Fu));
     (void)ata_poll_delay();
     outb(ATA_SECCOUNT, count);
@@ -125,6 +158,7 @@ int ata_read_sectors(uint32_t lba, uint8_t count, void *buf)
         for (int i = 0; i < 256; i++) dst[i] = inw(ATA_DATA);
         dst += 256;
     }
+    ata_settle();   /* 让设备清掉 DRQ，下一条命令才不会被忽略 */
     return 0;
 }
 
@@ -135,7 +169,8 @@ int ata_write_sectors(uint32_t lba, uint8_t count, const void *buf)
     if (lba > 0x0FFFFFFFu) return -12;
 
     /* 顺序同读：Drive/Head -> SECCOUNT -> LBA -> Command */
-    outb(ATA_DRIVE, 0x0E0u | ((lba >> 24) & 0x0Fu));
+    if (ata_ready() != 0) return -13;   /* BSY/DRQ 未清 -> 设备还在忙 */
+    outb(ATA_DRIVE, 0xE0u | ((lba >> 24) & 0x0Fu));
     (void)ata_poll_delay();
     outb(ATA_SECCOUNT, count);
     outb(ATA_LBA_LO,  (uint8_t)(lba & 0xFFu));
@@ -150,9 +185,16 @@ int ata_write_sectors(uint32_t lba, uint8_t count, const void *buf)
             printk("[ATA] write sec=%d rc=%d status=%x\n", sec, rc, inb(ATA_STATUS));
             return -30 - (int)sec;
         }
-        for (int i = 0; i < 256; i++) outw(ATA_DATA, src[i]);
+        /* OSDev: 写 PIO 不要用 REP OUTSW，每个 word 之间要有微小延迟
+         * （等价于 jmp $+2）——这里用一个端口读充当该延迟。 */
+        for (int i = 0; i < 256; i++) {
+            outw(ATA_DATA, src[i]);
+            (void)inb(ATA_ALTSTATUS);
+        }
         src += 256;
     }
+    ata_settle();
+    ata_flush_cache();   /* 刷新硬件写缓存，否则后续写可能静默失败 */
     return 0;
 }
 

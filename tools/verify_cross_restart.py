@@ -66,7 +66,7 @@ def main():
             print("  " + l)
 
     print("\n=== run #2: fresh instance, replay from disk ===")
-    t2 = run_qemu(PORT + 1, keys=[], wait=5.5, after=1.0)
+    t2 = run_qemu(PORT + 1, keys=[], wait=16.0, after=4.0)
     for l in t2.splitlines():
         if "[disk]" in l or "[replay]" in l or "FAT12" in l:
             print("  " + l)
