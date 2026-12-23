@@ -16,16 +16,16 @@ $CFLAGS = @(
   "-target","i686-elf", "-m32", "-ffreestanding", "-fno-builtin",
   "-fno-stack-protector", "-fno-pic", "-fno-pie", "-mno-sse", "-mno-mmx",
   "-Wall", "-Wextra", "-O2",
-  "-I$Root\include","-I$Root\drivers","-I$Root\kernel","-I$Root\arch"
+  "-I$Root\include","-I$Root\drivers","-I$Root\kernel","-I$Root\arch","-I$Root\fs"
 )
 
 $Sources = @(
   "boot\boot.S","arch\gdt.S","arch\isr.S","arch\user.S",
   "arch\gdt.c","arch\idt.c","arch\pic.c","arch\pit.c","arch\tss.c",
-  "drivers\vga.c","drivers\serial.c","drivers\keyboard.c",
+  "drivers\vga.c","drivers\serial.c","drivers\keyboard.c","drivers\ata.c",
   "kernel\printk.c","kernel\exception.c","kernel\event.c",
   "kernel\pmm.c","kernel\paging.c","kernel\object.c","kernel\capability.c",
-  "kernel\replay.c","kernel\userland.c","kernel\kernel.c"
+  "fs\fat12.c","kernel\replay.c","kernel\userland.c","kernel\kernel.c"
 )
 
 $Objects = @()

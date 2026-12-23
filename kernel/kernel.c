@@ -14,6 +14,8 @@
 #include <object.h>
 #include <capability.h>
 #include <replay.h>
+#include <ata.h>
+#include <fat12.h>
 #include <userland.h>
 
 extern uint32_t _stack_top;
@@ -54,7 +56,8 @@ static void on_boot(const event_t *e)
     printk("[cap]   Mint/derive/revoke/invoke all -> EVT_CAP.\n");
     printk("[replay] Event log + shadow state: state = fold(events).\n");
     printk("[replay] 'p' replays the log and rebuilds the state.\n");
-    printk("[test] 't'=page fault, 'q'=trace, 'f'=stats, 'k'=cap, 'r'=check, 'p'=replay.\n\n");
+    printk("[replay] 's' saves the log to FAT12 (NERVE.LOG).\n");
+    printk("[test] 't'=page fault, 'q'=trace, 'f'=stats, 'k'=cap, 'r'=check, 'p'=replay, 's'=save.\n\n");
 }
 
 /* 定时器事件：每秒（100 tick @ 100Hz）打印一次 uptime。 */
@@ -109,6 +112,9 @@ static void on_keydown(const event_t *e)
     }
     if (c == 'p') {
         demo_replay_full();  /* 'p' = play：清空能力系统，按事件日志重建 */
+    }
+    if (c == 's') {
+        replay_save_to_disk();  /* 's' = save：把事件日志写进 FAT12 */
     }
 }
 
@@ -282,6 +288,20 @@ void kmain(uint32_t magic, multiboot_info_t *mbi)
      * 必须排在 pmm_init/paging_init 之后——初始状态要一致才能对账。 */
     replay_init(mbi);
     printk("[OK] Replay log (512) + shadow state ready\n");
+
+    /* v0.8.0：存储栈（ATA PIO + FAT12 读写）。若盘上已有 NERVE.LOG，
+     * 说明这是一次【重启后的新实例】——读回日志、重放、比对指纹。 */
+    if (ata_init()) {
+        printk("[OK] ATA disk present\n");
+        if (fat12_init() == 0) {
+            fat12_dump_info();
+            replay_from_disk();   /* 有日志就跨重启重放，没有就静默跳过 */
+        } else {
+            printk("[disk] FAT12 mount failed\n");
+        }
+    } else {
+        printk("[disk] no ATA disk (running without storage)\n");
+    }
 
     /* 事件系统：先初始化队列，再订阅 handler，最后才开中断 */
     event_init();

@@ -5,7 +5,10 @@
 #include <pmm.h>
 #include <paging.h>
 #include <object.h>
+#include <fat12.h>
+#include <ata.h>
 #include <printk.h>
+#include <string.h>
 #include <io.h>
 #include <hash.h>
 
@@ -329,7 +332,31 @@ uint32_t replay_fault_events(void)
     return n;
 }
 
-int replay_full(void)
+/* v0.8.0：状态指纹（跨重启时随日志一起落盘，重启后用来比对） */
+typedef struct {
+    uint32_t digest, live, counter, resolves, pages, faults;
+} replay_fp_t;
+
+/* 取当前状态的指纹 */
+static void replay_snapshot(replay_fp_t *fp)
+{
+    object_t *ctr;
+    uint32_t flags = irq_disable();
+    fp->digest   = cap_state_digest();
+    fp->live     = cap_live_count();
+    ctr          = object_by_id(OID_COUNTER);
+    fp->counter  = ctr ? ctr->value : 0;
+    fp->resolves = object_path_resolves();
+    fp->pages    = pmm_total_pages() - pmm_free_pages();
+    fp->faults   = paging_demand_faults();
+    irq_restore(flags);
+}
+
+/* 重放核心：给定事件序列，重建状态并与【期望指纹】比对。
+ * expect=NULL 时用重放前的当前状态作基准（内存内重放）；
+ * 否则与调用方给出的期望指纹比对（跨重启重放：期望值来自磁盘）。 */
+static int replay_run(const replay_rec_t *recs, uint32_t count,
+                      const replay_fp_t *expect, int verbose)
 {
     uint32_t before_digest, before_live, before_counter, before_resolves;
     uint32_t before_pages, before_faults;
@@ -340,6 +367,7 @@ int replay_full(void)
     uint32_t flags;
     int ok = 1;
     object_t *ctr;
+    (void)verbose;   /* 两个入口都要完整输出，暂不区分 */
 
     /* 1) 快照原状态（关中断读，避免 IRQ 落在快照与重置之间） */
     flags = irq_disable();
@@ -367,8 +395,8 @@ int replay_full(void)
     shadow_reset_all();
 
     /* 3) 按日志顺序重放所有【改变状态】的事件 */
-    for (uint32_t i = 0; i < log_count; i++) {
-        replay_rec_t *r = &log_buf[i];
+    for (uint32_t i = 0; i < count; i++) {
+        const replay_rec_t *r = &recs[i];
         event_t ev;
 
         if (r->type == EVT_PAGEFAULT) {
@@ -444,6 +472,15 @@ int replay_full(void)
     sf = shadow_fault_count();
     sp = shadow_pages_used();
 
+    if (expect) {
+        before_digest   = expect->digest;
+        before_live     = expect->live;
+        before_counter  = expect->counter;
+        before_resolves = expect->resolves;
+        before_pages    = expect->pages;
+        before_faults   = expect->faults;
+    }
+
     if (after_digest != before_digest)     ok = 0;
     if (after_live != before_live)         ok = 0;
     if (after_counter != before_counter)   ok = 0;
@@ -466,4 +503,107 @@ int replay_full(void)
            ok ? "REPLAY OK - state rebuilt from the event log"
               : "REPLAY FAILED - rebuilt state differs from the original");
     return ok;
+}
+
+/* 内存内重放：用当前内存日志重建状态，并与重放前的快照比对。 */
+int replay_full(void)
+{
+    replay_fp_t snap;
+    replay_snapshot(&snap);
+    return replay_run(log_buf, log_count, &snap, 1);
+}
+
+/* ============================================================
+ * v0.8.0：跨重启持久化
+ *
+ * 日志文件 NERVE.LOG 的布局（FAT12 根目录，8.3 名）：
+ *   [0]    magic 'N''L''G''0'
+ *   [4]    事件条数
+ *   [8]    原实例指纹：digest / live / counter / resolves / pages / faults
+ *   [32]   count 条 replay_rec_t（每条 6 个 u32 = 24 字节）
+ * ============================================================ */
+#define NERVE_LOG_MAGIC 0x30474C4Eu   /* 'N''L''G''0' 小端 */
+#define NERVE_LOG_NAME  "NERVE LOG"   /* FAT 8.3 名（空格填充） */
+#define NERVE_LOG_MAX   512u
+
+static replay_rec_t disk_recs[NERVE_LOG_MAX];
+static uint8_t log_buf_bytes[32 + NERVE_LOG_MAX * 24];
+
+int replay_save_to_disk(void)
+{
+    replay_fp_t fp;
+    uint32_t count = log_count;
+    if (count > NERVE_LOG_MAX) count = NERVE_LOG_MAX;
+
+    replay_snapshot(&fp);
+
+    uint32_t *h = (uint32_t *)log_buf_bytes;
+    h[0] = NERVE_LOG_MAGIC;
+    h[1] = count;
+    h[2] = fp.digest;
+    h[3] = fp.live;
+    h[4] = fp.counter;
+    h[5] = fp.resolves;
+    h[6] = fp.pages;
+    h[7] = fp.faults;
+    memcpy(log_buf_bytes + 32, log_buf, count * sizeof(replay_rec_t));
+
+    fat12_file_t f;
+    int rc = fat12_create(NERVE_LOG_NAME, &f);
+    if (rc != 0) {
+        printk("[disk] create %s failed rc=%d\n", NERVE_LOG_NAME, rc);
+        return rc;
+    }
+    uint32_t len = 32 + count * (uint32_t)sizeof(replay_rec_t);
+    rc = fat12_write(&f, log_buf_bytes, len);
+    if (rc < 0) {
+        printk("[disk] write failed rc=%d\n", rc);
+        return rc;
+    }
+    printk("[disk] saved %d events to %s (%d bytes), digest=%08x pages=%d faults=%d\n",
+           count, NERVE_LOG_NAME, len, fp.digest, fp.pages, fp.faults);
+    return 0;
+}
+
+int replay_from_disk(void)
+{
+    fat12_file_t f;
+    int rc = fat12_find(NERVE_LOG_NAME, &f);
+    if (rc != 0) {
+        printk("[disk] no %s on volume (rc=%d)\n", NERVE_LOG_NAME, rc);
+        return -1;
+    }
+    if (f.size < 32 || f.size > sizeof(log_buf_bytes)) {
+        printk("[disk] bad log size %d\n", f.size);
+        return -2;
+    }
+    rc = fat12_read(&f, log_buf_bytes, f.size);
+    if (rc < 32) {
+        printk("[disk] read failed rc=%d\n", rc);
+        return -3;
+    }
+
+    uint32_t *h = (uint32_t *)log_buf_bytes;
+    if (h[0] != NERVE_LOG_MAGIC) {
+        printk("[disk] bad magic %08x\n", h[0]);
+        return -4;
+    }
+    uint32_t count = h[1];
+    if (count > NERVE_LOG_MAX) count = NERVE_LOG_MAX;
+
+    replay_fp_t expect;
+    expect.digest   = h[2];
+    expect.live     = h[3];
+    expect.counter  = h[4];
+    expect.resolves = h[5];
+    expect.pages    = h[6];
+    expect.faults   = h[7];
+
+    memcpy(disk_recs, log_buf_bytes + 32, count * sizeof(replay_rec_t));
+
+    printk("[disk] loaded %d events from %s; expected digest=%08x pages=%d faults=%d\n",
+           count, NERVE_LOG_NAME, expect.digest, expect.pages, expect.faults);
+
+    printk("[replay] === replay across restart (from disk) ===\n");
+    return replay_run(disk_recs, count, &expect, 1);
 }

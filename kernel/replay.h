@@ -93,6 +93,13 @@ uint32_t replay_mismatches(void);     /* 累计不一致次数 */
  * 就成了循环论证（同一批输入 fold 两次当然相等）。
  * ============================================================ */
 int replay_full(void);
+
+/* v0.8.0：跨重启持久化。
+ * 日志写进 FAT12 卷的根目录文件 NERVE.LOG；
+ * replay_from_disk() 在【新实例】里读回日志、重放、并与落盘时保存的
+ * 状态指纹比对——这是"跨重启"的真正验证。 */
+int replay_save_to_disk(void);
+int replay_from_disk(void);
 void shadow_reset_all(void);           /* 清影子全部（能力 + 缺页 + 页数基线） */
 uint32_t replay_cap_events(void);      /* 日志里的能力事件条数 */
 uint32_t replay_fault_events(void);    /* 日志里的缺页事件条数 */
