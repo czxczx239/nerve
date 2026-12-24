@@ -28,13 +28,16 @@ def run_qemu(port, keys=(), wait=4.0, after=1.2):
         text=True, errors="replace", bufsize=1)
 
     def reader():
+        # 按块读而不是按行读：内核可能输出不带换行的片段（例如重放时
+        # 写串口的原始字节），逐行读会在半行上卡住，导致后续输出丢失。
         while True:
-            line = proc.stdout.readline()
-            if not line:
+            chunk = proc.stdout.read(4096)
+            if not chunk:
                 break
-            log.append(line)
+            log.append(chunk)
 
-    threading.Thread(target=reader, daemon=True).start()
+    reader_thread = threading.Thread(target=reader, daemon=True)
+    reader_thread.start()
     time.sleep(wait)
     try:
         s = socket.create_connection(("127.0.0.1", port), timeout=2)
@@ -51,6 +54,10 @@ def run_qemu(port, keys=(), wait=4.0, after=1.2):
         proc.wait(timeout=6)
     except subprocess.TimeoutExpired:
         proc.kill()
+    # 等 reader 线程把管道里的剩余字节取干净再读 log——
+    # 否则 quit 之后立刻读会丢掉尾部输出（内核其实早就跑完了）。
+    reader_thread.join(timeout=3)
+    time.sleep(0.3)
     return "".join(log)
 
 

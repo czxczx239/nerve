@@ -22,6 +22,11 @@ int paging_handle_fault_ex(uint32_t vaddr, uint32_t err_code, int post_event);
  * 但不打印。调用前应先 pmm_init 重置 PMM。 */
 void paging_reset(void);
 
+/* 页表数组的地址（诊断用）：重放时若崩在这里，需要确认它们落在
+ * identity map 覆盖的 0..2MB 之内——否则 CR3 一换，指令流就断了。 */
+extern uint32_t page_dir[1024];
+extern uint32_t page_table[1024];
+
 /* 把指定虚拟地址所在的 4KB 页标记为 User 权限（供 Ring3 用户代码/栈使用）。
  * 低半 identity map 下虚拟=物理，直接改页表项的 USER 位。 */
 void paging_mark_user_page(uint32_t vaddr);

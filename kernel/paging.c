@@ -11,8 +11,8 @@
 
 /* 一个页目录 + 一个页表，静态页对齐（链接脚本 .bss 4K 对齐）。
  * 页表覆盖 0..4MB，其中前 512 项 identity map 低 2MB，后 512 项按需填。 */
-static uint32_t page_dir[PD_ENTRIES] __attribute__((aligned(4096)));
-static uint32_t page_table[PT_ENTRIES] __attribute__((aligned(4096)));
+uint32_t page_dir[PD_ENTRIES] __attribute__((aligned(4096)));
+uint32_t page_table[PT_ENTRIES] __attribute__((aligned(4096)));
 static uint32_t demand_count = 0;
 
 static inline uint32_t paddr_of(void *v) { return (uint32_t)v; }

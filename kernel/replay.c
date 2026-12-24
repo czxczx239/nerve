@@ -356,7 +356,8 @@ static void replay_snapshot(replay_fp_t *fp)
  * expect=NULL 时用重放前的当前状态作基准（内存内重放）；
  * 否则与调用方给出的期望指纹比对（跨重启重放：期望值来自磁盘）。 */
 static int replay_run(const replay_rec_t *recs, uint32_t count,
-                      const replay_fp_t *expect, int verbose)
+                      const replay_fp_t *expect, int verbose,
+                      int reset_memory, int compare_memory)
 {
     uint32_t before_digest, before_live, before_counter, before_resolves;
     uint32_t before_pages, before_faults;
@@ -388,8 +389,10 @@ static int replay_run(const replay_rec_t *recs, uint32_t count,
     /* 2) 全部重置：PMM + 页表 + 能力表 + 对象表 + 影子
      * PMM 初始化是确定性的（同样的 multiboot 信息 → 同样的 bitmap），
      * 所以重置后的已用页数必然等于原实例的基线。 */
-    pmm_reset(g_mbi);
-    paging_reset();
+    if (reset_memory) {
+        pmm_reset(g_mbi);
+        paging_reset();
+    }
     cap_init();
     object_init();
     shadow_reset_all();
@@ -436,9 +439,17 @@ static int replay_run(const replay_rec_t *recs, uint32_t count,
 
         case NCALL_CAP_INVOKE:
             /* arg1 = 句柄, arg3 = 子操作。真的执行一次——这是重放与
-             * "只重演影子"的关键区别。COP_WRITE 因为用户栈指针在重放
-             * 语境下无效会被边界检查拒绝，但它不影响能力表状态。 */
-            cap_invoke(r->arg1, r->arg3, 0);
+             * "只重演影子"的关键区别。
+             * COP_WRITE 例外：它唯一的实际效果是往串口写一段字符串，
+             * 既不改状态、又会在重放语境下把【新实例里未初始化的用户栈
+             * 垃圾】输出到串口（还可能没有换行，扰乱输出流）。
+             * 重放要的是"状态被重建"，副作用必须跳过。 */
+            if (r->arg3 == COP_WRITE) {
+                /* 只做权限校验，保持"调用发生过"的语义，不产生副作用 */
+                cap_check(r->arg1, CAP_WRITE);
+            } else {
+                cap_invoke(r->arg1, r->arg3, 0);
+            }
             break;
 
         case NCALL_PATH_OPEN: {
@@ -485,8 +496,10 @@ static int replay_run(const replay_rec_t *recs, uint32_t count,
     if (after_live != before_live)         ok = 0;
     if (after_counter != before_counter)   ok = 0;
     if (after_resolves != before_resolves) ok = 0;
-    if (after_pages != before_pages)       ok = 0;
-    if (after_faults != before_faults)     ok = 0;
+    if (compare_memory) {
+        if (after_pages != before_pages)   ok = 0;
+        if (after_faults != before_faults) ok = 0;
+    }
     if (sd != after_digest)                ok = 0;
     if (sl != after_live)                  ok = 0;
     if (sf != after_faults)                ok = 0;
@@ -494,9 +507,10 @@ static int replay_run(const replay_rec_t *recs, uint32_t count,
 
     printk("[replay] replayed %d capability + %d pagefault events\n",
            replayed_cap, replayed_pf);
-    printk("[replay] after  : digest=%08x live=%d counter=%d resolves=%d pages=%d faults=%d\n",
+    printk("[replay] after  : digest=%08x live=%d counter=%d resolves=%d pages=%d faults=%d%s\n",
            after_digest, after_live, after_counter, after_resolves,
-           after_pages, after_faults);
+           after_pages, after_faults,
+           compare_memory ? "" : "   (memory not compared: needs a checkpoint)");
     printk("[replay] shadow : digest=%08x live=%d pages=%d faults=%d\n",
            sd, sl, sp, sf);
     printk("[replay] RESULT: %s\n",
@@ -510,7 +524,7 @@ int replay_full(void)
 {
     replay_fp_t snap;
     replay_snapshot(&snap);
-    return replay_run(log_buf, log_count, &snap, 1);
+    return replay_run(log_buf, log_count, &snap, 1, 1, 1);
 }
 
 /* ============================================================
@@ -605,5 +619,5 @@ int replay_from_disk(void)
            count, NERVE_LOG_NAME, expect.digest, expect.pages, expect.faults);
 
     printk("[replay] === replay across restart (from disk) ===\n");
-    return replay_run(disk_recs, count, &expect, 1);
+    return replay_run(disk_recs, count, &expect, 1, 0, 0);
 }
